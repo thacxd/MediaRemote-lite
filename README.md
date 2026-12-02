@@ -15,6 +15,37 @@ Download the static Linux x86-64 executable from [Releases](https://github.com/t
 
 Replace the example IP with your iPhone's IPv4 address (Settings > Wi-Fi > network info). Open the printed PC address in Safari. TCP port 8765. Stop with Ctrl+C. Pass exactly one IPv4 address to --allow. No settings are saved.
 
+## Firewall setup (UFW)
+
+If you use UFW on your Linux PC, check whether it is active:
+
+```bash
+sudo ufw status
+```
+
+If UFW is active, allow incoming TCP connections on port 8765 from your iPhone only:
+
+```bash
+sudo ufw allow from <IPHONE_IP> to any port 8765 proto tcp
+```
+
+Replace `<IPHONE_IP>` (including the angle brackets) with your iPhone's local IPv4 address. On the iPhone, go to Settings > Wi-Fi, tap the info (ⓘ) button next to the connected network, and look for IP Address under IPv4 Address. Use the same address for the server's `--allow` option.
+
+For example, if your iPhone's IP address is `192.168.1.42`, run this on the Linux PC:
+
+```bash
+sudo ufw allow from 192.168.1.42 to any port 8765 proto tcp
+sudo ufw status
+```
+
+Make sure both devices are on the same trusted local network. Start MediaRemote Lite and open the PC address printed by the server in Safari. If the iPhone's IP changes, remove the old firewall rule and add a new one for the new IP; also restart the server with the updated `--allow` address. To remove the example rule:
+
+```bash
+sudo ufw delete allow from 192.168.1.42 to any port 8765 proto tcp
+```
+
+If UFW is inactive, this step is not needed. If you use another firewall, configure an equivalent rule. Do not open port 8765 to everyone or forward it on your router.
+
 ## Behavior
 
 The phone loads one page. While idle, the page sends no requests and the server runs no media utilities. Each accepted tap sends one POST and receives a status response.
