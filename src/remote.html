@@ -43,7 +43,6 @@ async function drain() {
           cache: 'no-store', signal: controller.signal
         });
         if (!response.ok) throw new Error(await response.text() || 'Command failed.');
-        message.textContent = '';
       } catch (error) {
         queue.length = 0;
         message.textContent = error instanceof TypeError || controller.signal.aborted
@@ -55,6 +54,7 @@ async function drain() {
 for (const button of document.querySelectorAll('button[data-command]')) {
   button.addEventListener('click', () => {
     if (queue.length >= 32) { message.textContent = 'Too many queued taps.'; return; }
+    message.textContent = '';
     queue.push(button.dataset.command);
     void drain();
   });
