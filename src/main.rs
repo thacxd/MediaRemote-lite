@@ -2,8 +2,7 @@
 compile_error!("MediaRemote Lite requires Linux");
 
 use std::{
-    collections::BTreeSet,
-    env, io::{self, BufReader, Read, Write},
+    env, io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     process::{Command, Stdio},
     sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}},
@@ -14,64 +13,40 @@ const PORT: u16 = 8765;
 const PAGE: &str = include_str!("remote.html");
 const CSP: &str = include_str!("csp.txt");
 const WP: &str = "@DEFAULT_AUDIO_SINK@";
-const PA: &str = "@DEFAULT_SINK@";
-const USAGE: &str = "Usage: mediaremote-lite --allow IPV4 [IPV4 ...]";
+const USAGE: &str = "Usage: mediaremote-lite --allow IPV4";
 
-fn run(program: &str, args: &[&str]) -> io::Result<String> {
-    let output = Command::new("timeout")
+fn run(program: &str, args: &[&str]) -> io::Result<()> {
+    let status = Command::new("timeout")
         .args(["--kill-after=1s", "2s", program]).args(args)
-        .env("LC_ALL", "C").stdin(Stdio::null()).output()?;
-    if !output.status.success() {
-        return Err(io::Error::other(format!("{program}: {} {}", output.status,
-            String::from_utf8_lossy(&output.stderr).trim())));
-    }
-    String::from_utf8(output.stdout).map_err(io::Error::other)
-}
-
-fn pulse_targets(output: &str, step: i32) -> io::Result<Vec<String>> {
-    // pactl prints raw volume / percent / dB for each channel.
-    let tokens: Vec<_> = output.split_whitespace().collect();
-    let delta = if step > 0 { 1311i64 } else { -1311i64 }; // 2% of PA_VOLUME_NORM (65536)
-    let targets: Vec<_> = tokens.windows(3).filter_map(|w| {
-        if w[1] != "/" || !w[2].ends_with('%') { return None; }
-        let level = w[0].parse::<u32>().ok()?;
-        Some((i64::from(level) + delta).clamp(0, 65536).to_string())
-    }).collect();
-    if targets.is_empty() { return Err(io::Error::other("Cannot read PulseAudio volume")); }
-    Ok(targets)
-}
-
-fn volume(step: i32) -> io::Result<()> {
-    // Fall back only if the read probe fails; never repeat a failed write.
-    if run("wpctl", &["get-volume", WP]).is_ok() {
-        let amount = if step > 0 { "2%+" } else { "2%-" };
-        run("wpctl", &["set-volume", "--limit", "1.0", WP, amount])?;
-    } else {
-        let levels = pulse_targets(&run("pactl", &["get-sink-volume", PA])?, step)?;
-        let mut args = vec!["set-sink-volume", PA];
-        args.extend(levels.iter().map(String::as_str));
-        run("pactl", &args)?;
+        .stdin(Stdio::null()).stdout(Stdio::null()).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("{program}: {status}")));
     }
     Ok(())
 }
 
-fn read_headers(stream: &TcpStream) -> io::Result<String> {
-    // Bounded HTTP/1.x request headers; no request body or keep-alive needed.
-    let mut reader = BufReader::new(stream);
+fn volume(amount: &str) -> io::Result<()> {
+    run("wpctl", &["set-volume", "--limit", "1.0", WP, amount])
+}
+
+fn read_headers(mut stream: &TcpStream) -> io::Result<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut bytes = Vec::new();
-    let mut byte = [0];
-    while bytes.len() < 8192 {
+    let mut buffer = [0; 8192];
+    let mut used: usize = 0;
+    while used < buffer.len() {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() { break; }
         stream.set_read_timeout(Some(left))?;
-        reader.read_exact(&mut byte)?;
-        bytes.push(byte[0]);
-        if bytes.ends_with(b"\r\n\r\n") {
-            return String::from_utf8(bytes).map_err(io::Error::other);
+        let count = stream.read(&mut buffer[used..])?;
+        if count == 0 { break; }
+        // A header terminator can start in the last three bytes of the previous read.
+        let start = used.saturating_sub(3);
+        used += count;
+        if let Some(pos) = buffer[start..used].windows(4).position(|w| w == b"\r\n\r\n") {
+            return String::from_utf8(buffer[..start + pos + 4].to_vec()).map_err(io::Error::other);
         }
     }
-    Err(io::Error::other("Request headers too large or slow"))
+    Err(io::Error::other("Incomplete request headers"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,8 +115,8 @@ fn handle(mut stream: TcpStream, lock: &Mutex<()>) -> io::Result<()> {
     let guard = match lock.try_lock() { Ok(guard) => guard,
         Err(_) => return reply(&mut stream, 409, "Another command is in progress."), };
     let result = match action {
-        Route::Play => run("playerctl", &["play-pause"]).map(|_| ()),
-        Route::Up => volume(2), Route::Down => volume(-2), Route::Page => unreachable!(),
+        Route::Play => run("playerctl", &["play-pause"]),
+        Route::Up => volume("2%+"), Route::Down => volume("2%-"), Route::Page => unreachable!(),
     };
     drop(guard);
     match result { Ok(()) => reply(&mut stream, 204, ""), Err(err) => {
@@ -155,28 +130,24 @@ impl Drop for Slot { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::Relaxed)
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args == ["--help"] || args == ["-h"] { println!("{USAGE}"); return Ok(()); }
-    if args.first().map(String::as_str) != Some("--allow") || args.len() < 2 {
+    if args.first().map(String::as_str) != Some("--allow") || args.len() != 2 {
         return Err(io::Error::other(USAGE));
     }
-    let allowed: BTreeSet<Ipv4Addr> = args[1..].iter().map(|ip| ip.parse())
-        .collect::<Result<_, _>>().map_err(|_| io::Error::other("Invalid whitelist IPv4 address"))?;
+    let allowed: Ipv4Addr = args[1].parse().map_err(|_| io::Error::other("Invalid whitelist IPv4 address"))?;
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT))?;
-    let mut urls = BTreeSet::new();
-    for peer in &allowed {
-        if let Ok(socket) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) {
-            if socket.connect((*peer, PORT)).is_ok() {
-                if let Ok(addr) = socket.local_addr() { urls.insert(addr.ip()); }
-            }
-        }
+    println!("Allowed IPv4 address: {allowed}");
+    if let Ok(addr) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|socket| {
+        socket.connect((allowed, PORT))?;
+        socket.local_addr()
+    }) {
+        println!("Open http://{}:{PORT}/", addr.ip());
     }
-    println!("Allowed IPv4 addresses: {allowed:?}");
-    for ip in urls { println!("Open http://{ip}:{PORT}/"); }
     println!("Run as your logged-in desktop user. Ctrl+C to stop. Trusted LAN only.");
     let lock = Arc::new(Mutex::new(()));
     let active = Arc::new(AtomicUsize::new(0));
     for connection in listener.incoming() {
         let stream = match connection { Ok(s) => s, Err(e) => { eprintln!("Accept: {e}"); continue; } };
-        if !matches!(stream.peer_addr(), Ok(SocketAddr::V4(peer)) if allowed.contains(peer.ip())) { continue; }
+        if !matches!(stream.peer_addr(), Ok(SocketAddr::V4(peer)) if *peer.ip() == allowed) { continue; }
         if active.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 16).then_some(n + 1)).is_err() { continue; }
         let slot = Slot(active.clone());
         let lock = lock.clone();
@@ -201,11 +172,5 @@ mod tests {
             assert_eq!(route(&request.replace("Content-Length: 0", "Transfer-Encoding: chunked"), host), Err(400));
             assert_eq!(route(&request.replace("Content-Length: 0", "Host: 127.0.0.1:8765"), host), Err(400));
         }
-    }
-    #[test] fn pulse_levels() {
-        let data = "Volume: front-left: 65536 / 100% / 0.00 dB, front-right: 0 / 0% / -inf dB";
-        assert_eq!(pulse_targets(data, 2).unwrap(), vec!["65536", "1311"]);
-        assert_eq!(pulse_targets(data, -2).unwrap(), vec!["64225", "0"]);
-        assert!(pulse_targets("invalid", 2).is_err());
     }
 }

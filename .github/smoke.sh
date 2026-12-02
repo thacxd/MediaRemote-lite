@@ -21,15 +21,17 @@ cat > "$work/bin/wpctl" <<'MOCK'
 #!/bin/bash
 set -eu
 case "$*" in
-  'get-volume @DEFAULT_AUDIO_SINK@') echo 'Volume: 0.50';;
   'set-volume --limit 1.0 @DEFAULT_AUDIO_SINK@ 2%+') echo up >> "$MOCK_LOG";;
   'set-volume --limit 1.0 @DEFAULT_AUDIO_SINK@ 2%-') echo down >> "$MOCK_LOG";;
-  *) exit 1;;
+  *) echo unexpected-command >> "$MOCK_LOG"; exit 1;;
 esac
 MOCK
 chmod +x "$work/bin/"*
 if "$binary" >/dev/null 2>&1; then exit 1; fi
 if "$binary" --allow invalid >/dev/null 2>&1; then exit 1; fi
+status=0
+timeout 2 "$binary" --allow 127.0.0.1 127.0.0.2 >/dev/null 2>&1 || status=$?
+test "$status" = 1
 "$binary" --allow 127.0.0.1 > "$work/server" 2>&1 &
 pid=$!
 url=http://127.0.0.1:8765
