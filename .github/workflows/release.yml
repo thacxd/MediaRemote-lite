@@ -1,0 +1,58 @@
+name: Build and release Lite
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: lite-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install static Rust target
+        run: |
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - name: Test and compile
+        run: |
+          cargo test --locked
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Verify static executable and HTTP behavior
+        run: |
+          set -euo pipefail
+          binary=target/x86_64-unknown-linux-musl/release/mediaremote-lite
+          file "$binary"
+          readelf -h "$binary" | grep -Eq 'Machine:.*(X86-64|x86-64)'
+          if readelf -lW "$binary" | grep -q INTERP; then exit 1; fi
+          if readelf -dW "$binary" | grep -q '(NEEDED)'; then exit 1; fi
+          bash .github/smoke.sh "$binary"
+          mkdir dist
+          cp "$binary" dist/mediaremote-lite-linux-x86_64-static
+          (cd dist && sha256sum mediaremote-lite-linux-x86_64-static > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mediaremote-lite-linux-x86_64-static
+          path: dist/
+          if-no-files-found: error
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' Cargo.toml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $tag already exists; not overwriting."
+            exit 0
+          fi
+          gh release create "$tag" dist/mediaremote-lite-linux-x86_64-static dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MediaRemote Lite $tag" --notes "Minimal Rust remote: Play/Pause, volume ±2, in-memory IPv4 whitelist, and no button dimming or polling. Static Linux x86-64 executable. Requires playerctl, coreutils, and wpctl or pactl. Run as your desktop user: ./mediaremote-lite-linux-x86_64-static --allow YOUR_PHONE_IPV4. Tested with Rust unit tests and mocked HTTP command tests; physical iPhone and desktop playback not tested." --latest

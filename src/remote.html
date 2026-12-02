@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<title>MediaRemote Lite</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{color-scheme:dark;background:#141414;color:#fafafa}
+body{margin:0;font:18px -apple-system,BlinkMacSystemFont,system-ui,sans-serif;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:24px}
+main{width:100%;max-width:380px;text-align:center}
+h1{font-size:20px;margin:0 0 28px;font-weight:600}
+button{-webkit-appearance:none;appearance:none;border:0;border-radius:20px;background:#303030;color:#fafafa;font:inherit;font-weight:600;min-height:92px;width:100%;touch-action:manipulation;cursor:pointer;user-select:none;-webkit-user-select:none;transition:none;animation:none}
+button:focus:not(:focus-visible){outline:none}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#play{background:#f4f4f4;color:#141414;min-height:132px;font-size:23px;margin-bottom:12px}
+.volume{display:grid;grid-template-columns:1fr 1fr;gap:12px}.volume button{font-size:22px}
+#message{font-size:14px;color:#ffb5a7;height:3.5em;margin:16px 0 0;overflow-wrap:anywhere}
+</style>
+</head>
+<body><main>
+<h1>MediaRemote</h1>
+<button type="button" id="play" data-command="play">Play / Pause</button>
+<div class="volume"><button type="button" data-command="down" aria-label="Volume down 2 percentage points">Volume &minus;2</button><button type="button" data-command="up" aria-label="Volume up 2 percentage points">Volume +2</button></div>
+<p id="message" role="status" aria-live="polite"></p>
+</main>
+<script>
+const message = document.getElementById('message');
+const queue = [];
+let busy = false;
+async function drain() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (queue.length) {
+      const command = queue.shift();
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      try {
+        const response = await fetch('/' + command, {
+          method: 'POST', headers: {'X-Media-Remote': '1'},
+          cache: 'no-store', signal: controller.signal
+        });
+        if (!response.ok) throw new Error(await response.text() || 'Command failed.');
+        message.textContent = '';
+      } catch (error) {
+        queue.length = 0;
+        message.textContent = error instanceof TypeError || controller.signal.aborted
+          ? 'Connection lost. Check the PC before retrying.' : error.message;
+      } finally { clearTimeout(timer); }
+    }
+  } finally { busy = false; }
+}
+for (const button of document.querySelectorAll('button[data-command]')) {
+  button.addEventListener('click', () => {
+    if (queue.length >= 32) { message.textContent = 'Too many queued taps.'; return; }
+    queue.push(button.dataset.command);
+    void drain();
+  });
+}
+</script>
+</body></html>
