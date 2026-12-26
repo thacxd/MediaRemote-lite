@@ -27,12 +27,10 @@ case "$*" in
 esac
 MOCK
 chmod +x "$work/bin/"*
-if "$binary" >/dev/null 2>&1; then exit 1; fi
-if "$binary" --allow invalid >/dev/null 2>&1; then exit 1; fi
 status=0
-timeout 2 "$binary" --allow 127.0.0.1 127.0.0.2 >/dev/null 2>&1 || status=$?
+timeout 2 "$binary" --invalid >/dev/null 2>&1 || status=$?
 test "$status" = 1
-"$binary" --allow 127.0.0.1 > "$work/server" 2>&1 &
+"$binary" > "$work/server" 2>&1 &
 pid=$!
 url=http://127.0.0.1:8765
 for i in {1..30}; do
@@ -55,7 +53,10 @@ for action in play up down up; do
 done
 test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 -X POST "$url/play")" = 403
 test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 -X POST -H 'Origin: http://evil.example' -H 'X-Media-Remote: 1' "$url/play")" = 403
-test "$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 3 -H 'Host: evil.example' "$url/")" = 403
-if curl --noproxy '*' --interface 127.0.0.2 -fsS --max-time 3 -H 'X-Forwarded-For: 127.0.0.1' "$url/" >/dev/null 2>&1; then exit 1; fi
-printf 'play\nup\ndown\nup\n' | diff - "$MOCK_LOG"
-echo "HTTP, whitelist, CSP and mocked command tests passed."
+named_url=http://remote.example:8765
+named_client=(--interface 127.0.0.2 --resolve remote.example:8765:127.0.0.1)
+curl --noproxy '*' "${named_client[@]}" -fsS --max-time 3 "$named_url/" > "$work/named-page"
+cmp "$work/page" "$work/named-page"
+test "$(curl --noproxy '*' "${named_client[@]}" -sS -o /dev/null -w '%{http_code}' --max-time 3 -X POST -H "Origin: $named_url" -H 'X-Media-Remote: 1' "$named_url/play")" = 204
+printf 'play\nup\ndown\nup\nplay\n' | diff - "$MOCK_LOG"
+echo "HTTP, alternate client address, hostname, CSP and mocked command tests passed."

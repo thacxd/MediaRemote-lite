@@ -55,4 +55,8 @@ jobs:
             echo "Release $tag already exists; not overwriting."
             exit 0
           fi
-          gh release create "$tag" dist/mediaremote-lite-linux-x86_64-static dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MediaRemote Lite $tag" --notes "Minimal Rust remote: Play/Pause, volume ±2, one allowed IPv4 address, and no button dimming or polling. Static Linux x86-64 executable. Requires playerctl, coreutils, and wpctl. Run as your desktop user: ./mediaremote-lite-linux-x86_64-static --allow YOUR_PHONE_IPV4. Tested with Rust unit tests and mocked HTTP command tests; physical iPhone and desktop playback not tested." --latest
+          gh release create "$tag" dist/mediaremote-lite-linux-x86_64-static dist/SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "MediaRemote Lite $tag" --notes-file - --latest <<'NOTES'
+          Start the static Linux x86-64 executable with `./mediaremote-lite-linux-x86_64-static` as your desktop user. Open the computer's hostname or IPv4 address on port 8765. Any client that can reach the server can control playback and volume.
+
+          Requires playerctl, coreutils, and wpctl. This build passed Rust unit tests and HTTP smoke tests with mocked media utilities.
+          NOTES
